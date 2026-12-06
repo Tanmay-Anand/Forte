@@ -148,12 +148,32 @@ export type SessionBaseline = {
   durationChange: number;
   /** True when the volume change is larger than normal variation for this workout. */
   volumeUnusual: boolean;
+  /**
+   * all: the sessions did the same exercises, so total volume is compared.
+   * shared: they differed (a skip, a swap, an extra), so each earlier session
+   * is compared on the exercises it shares with this one, and volumeChange is
+   * the median of those comparisons.
+   */
+  basis: 'all' | 'shared';
+  /** Total volume against the median total, whatever the basis. */
+  totalChange: number;
+  /**
+   * True when the sessions did different exercises but too little in common
+   * to compare like for like: the change is total volume, and says little.
+   */
+  tooDifferent: boolean;
 };
 
 /**
  * The session against the median of the previous 3–6 sessions of the same
  * workout. "Unusual" means outside ±max(10%, the spread of those sessions),
  * so a workout that varies a lot needs a bigger change to count.
+ *
+ * When the sessions didn't all do the same exercises (a skip, a swapped curl,
+ * an extra), total volume mixes "did less" with "lifted less". Then each
+ * earlier session is compared with this one on the exercises both did, and
+ * the change is the median of those comparisons. A pair that shares under
+ * half of either session's volume says too little and is left out.
  */
 export function sessionBaseline(history: History, sessionId: string): SessionBaseline | null {
   const session = findSession(history, sessionId);
@@ -165,7 +185,26 @@ export function sessionBaseline(history: History, sessionId: string): SessionBas
   const durationMs = median(prior.map((s) => s.durationMs)) ?? 0;
   if (volume <= 0) return null;
   const spread = (Math.max(...volumes) - Math.min(...volumes)) / 2 / volume;
-  const volumeChange = (session.volume - volume) / volume;
+  const totalChange = (session.volume - volume) / volume;
+  const idsOf = (s: SessionEntry) => s.exercises.map((e) => e.exerciseId).sort().join(',');
+  const differs = prior.some((p) => idsOf(p) !== idsOf(session));
+  let basis: SessionBaseline['basis'] = 'all';
+  let volumeChange = totalChange;
+  if (differs) {
+    const ratios = prior.flatMap((p) => {
+      const shared = new Set(p.exercises.map((e) => e.exerciseId).filter((id) => session.exercises.some((e) => e.exerciseId === id)));
+      const on = (s: SessionEntry) => s.exercises.filter((e) => shared.has(e.exerciseId)).reduce((a, e) => a + e.volume, 0);
+      const mine = on(session);
+      const theirs = on(p);
+      if (mine <= 0 || theirs <= 0 || mine < session.volume / 2 || theirs < p.volume / 2) return [];
+      return [mine / theirs];
+    });
+    const mid = ratios.length >= 3 ? median(ratios) : null;
+    if (mid != null) {
+      basis = 'shared';
+      volumeChange = mid - 1;
+    }
+  }
   return {
     sessions: prior.length,
     from: prior[prior.length - 1]!.startedAt,
@@ -175,5 +214,8 @@ export function sessionBaseline(history: History, sessionId: string): SessionBas
     volumeChange,
     durationChange: durationMs > 0 ? (session.durationMs - durationMs) / durationMs : 0,
     volumeUnusual: Math.abs(volumeChange) > Math.max(0.1, spread),
+    basis,
+    totalChange,
+    tooDifferent: differs && basis === 'all',
   };
 }

@@ -148,6 +148,13 @@ export function ComparisonRows({
 export function usualVolumeLine(b: SessionBaseline, name: string, unit: Unit): string {
   const pct = Math.round(b.volumeChange * 100);
   const usual = formatVolume(b.volume, unit);
+  if (b.tooDifferent) return `Too few exercises in common with recent ${name} sessions to compare volume.`;
+  if (b.basis === 'shared') {
+    // The exercises differed (a skip, a swap): compared on the ones in common.
+    const spread = b.volumeUnusual ? ' — more than your normal spread.' : ', within your normal spread.';
+    if (pct === 0) return `On the exercises you share with recent ${name} sessions, volume is right on your usual.`;
+    return `On the exercises you share with recent ${name} sessions, volume is ${Math.abs(pct)}% ${pct > 0 ? 'above' : 'below'} usual${spread}`;
+  }
   if (pct === 0) return `Volume right on your usual ${usual} for ${name}.`;
   return (
     `Volume ${Math.abs(pct)}% ${pct > 0 ? 'above' : 'below'} your usual ${usual} for ${name}` +

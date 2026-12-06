@@ -2,10 +2,10 @@ import { formatVolume, formatWeight, plural, trimNumber, type Unit } from '../..
 import { formatDuration, formatMinutes, formatShortDate } from '../../lib/time.ts';
 import { sessionBaseline } from './compare.ts';
 import { exerciseFindings, rollingWeeks, weeklyVolume } from './findings.ts';
-import { DAY_MS, MAX_REST_FOR_AVERAGES_S, findSession, previousSameName } from './history.ts';
+import { DAY_MS, MAX_REST_FOR_AVERAGES_S, MIN_REST_FOR_AVERAGES_S, findSession, previousSameName } from './history.ts';
 import { balanceFindings, muscleBalance } from './balance.ts';
 import { formatTarget, workoutTargets } from './targets.ts';
-import { effortLabel, type History, type PerformedSet, type SessionEntry } from './types.ts';
+import { effortLabel, type History, type PerformedSet, type SessionEntry, type SkippedExercise } from './types.ts';
 
 /**
  * The text handed to Claude: rules first, then numbers the app has already
@@ -33,19 +33,65 @@ export type BriefOptions = {
   body?: BodyContext | null;
 };
 
-const TRAINING_RULES = `You are reviewing one person's strength-training log from the Forte app.
+const TRAINING_RULES_HEAD = `You are reviewing one person's strength-training log from the Forte app.
 Rules:
 - Use only the numbers given. Cite them with their dates. Do no arithmetic the log already shows.
 - Be specific and factual. No praise, encouragement, motivational phrases or exclamation marks.
 - Say when a change is small enough to be ordinary session-to-session variation, and when there is too little data to call a trend.
 - "Calculated" lines come from fixed rules in the app; you may explain or question them.
 - No medical advice. If a note mentions pain or discomfort, say only that it is worth keeping an eye on.
-- Rest is the time before a set, in minutes:seconds. Effort is the person's own 1-5 rating of the whole session.
-- "then drop" is a drop set: the same set continued straight away at a lower weight, with no rest. It counts as one set; its reps add to volume.
-Answer in plain text with "- " bullets, in this shape:
+- Rest is the time before a set, in minutes:seconds. "Rest not recorded" marks a rest under 15 s: a logging slip, left out of every average. Effort is the person's own 1-5 rating of the whole session.
+- "then drop" is a drop set: the same set continued straight away at a lower weight, with no rest. It counts as one set; its reps add to volume.`;
+
+const TRAINING_RULES_TAIL = `Answer in plain text with "- " bullets, in this shape:
 One sentence on the overall picture.
 What changed: up to 4 bullets.
 What to watch or try next time: up to 3 bullets, each tied to a number above.`;
+
+/**
+ * The rules, with one line on planned vs done. It says from when sessions
+ * keep their plan, so a missing exercise in an older session is never read
+ * as a skip.
+ */
+function trainingRules(history: History, shown: SessionEntry[]): string {
+  const first = history.sessions.find((s) => s.planRecorded);
+  const older = shown.some((s) => !s.planRecorded);
+  const coverage = !older
+    ? ''
+    : first
+      ? ` Sessions before ${formatShortDate(first.startedAt)} record only what was done, not what was skipped.`
+      : ' These sessions record only what was done, so skips cannot be seen.';
+  return [
+    TRAINING_RULES_HEAD,
+    `- "Skipped (planned)" lists exercises in the session's plan that were not done, with the reason when one was given ("not reached": the workout ended first). "Partial" means fewer sets than planned; "Extra" means added on the day. A skipped exercise is not a drop in performance.${coverage}`,
+    TRAINING_RULES_TAIL,
+  ].join('\n');
+}
+
+const REASON: Record<string, string> = {
+  time: 'time',
+  fatigue: 'fatigue',
+  equipment: 'equipment',
+  discomfort: 'discomfort',
+  not_reached: 'not reached',
+};
+
+const skipText = (x: SkippedExercise) => (x.reason && REASON[x.reason] ? `${x.name} (${REASON[x.reason]})` : x.name);
+
+/**
+ * "Skipped (planned): Push-ups (time), Standing Calf Raise", "Partial: Seated
+ * Dumbbell Press (3 of 4 sets)", "Extra (not in the plan): Face Pull". Each
+ * line only when it has something to say; none for sessions without a plan.
+ */
+export function planLines(s: SessionEntry): string[] {
+  const out: string[] = [];
+  if (s.skipped?.length) out.push(`Skipped (planned): ${s.skipped.map(skipText).join(', ')}`);
+  const partial = s.exercises.filter((e) => e.partial);
+  if (partial.length) out.push(`Partial: ${partial.map((e) => `${e.name} (${e.sets.length} of ${e.plannedSets} sets)`).join(', ')}`);
+  const extra = s.exercises.filter((e) => e.extra);
+  if (extra.length) out.push(`Extra (not in the plan): ${extra.map((e) => e.name).join(', ')}`);
+  return out;
+}
 
 function setLine(sets: PerformedSet[], unit: Unit): string {
   return sets
@@ -54,10 +100,11 @@ function setLine(sets: PerformedSet[], unit: Unit): string {
       // Drops follow their set with no rest: "40×5 then drop 25×8".
       const load = [one(s.weightKg, s.reps), ...(s.drops ?? []).map((d) => `drop ${one(d.weightKg, d.reps)}`)].join(' then ');
       if (s.restBeforeS == null) return load;
-      // Same cut-off as the averages: a workout left open is a break, not a rest.
-      return s.restBeforeS > MAX_REST_FOR_AVERAGES_S
-        ? `${load} (after a break of over 20 min)`
-        : `${load} (rest ${formatDuration(s.restBeforeS)})`;
+      // Same cut-offs as the averages: a workout left open is a break, and a
+      // few seconds is two sets logged back to back, not a rest.
+      if (s.restBeforeS > MAX_REST_FOR_AVERAGES_S) return `${load} (after a break of over 20 min)`;
+      if (s.restBeforeS < MIN_REST_FOR_AVERAGES_S) return `${load} (rest not recorded)`;
+      return `${load} (rest ${formatDuration(s.restBeforeS)})`;
     })
     .join(', ');
 }
@@ -95,15 +142,26 @@ export function sessionBrief(history: History, sessionId: string, options: Brief
   const previous = previousSameName(history, session).slice(0, 3).reverse();
   const baseline = sessionBaseline(history, sessionId);
 
-  const lines = [TRAINING_RULES, '', 'LATEST SESSION', ...sessionHeader(session, unit, includeNotes)];
+  const lines = [trainingRules(history, [session, ...previous]), '', 'LATEST SESSION', ...sessionHeader(session, unit, includeNotes)];
   for (const e of session.exercises) lines.push(`- ${e.name}: ${setLine(e.sets, unit)}`);
+  lines.push(...planLines(session));
 
   if (baseline) {
     const pct = Math.round(baseline.volumeChange * 100);
-    lines.push(
-      '',
-      `Calculated: volume is ${Math.abs(pct)}% ${pct >= 0 ? 'above' : 'below'} the median of the previous ${baseline.sessions} ${session.name} sessions (${formatShortDate(baseline.from)} – ${formatShortDate(baseline.to)}); the app ${baseline.volumeUnusual ? 'counts this as outside normal variation' : 'counts this as within normal variation'}.`,
-    );
+    const dir = (n: number) => (n === 0 ? 'level with' : `${Math.abs(n)}% ${n > 0 ? 'above' : 'below'}`);
+    const what = baseline.basis === 'shared' ? 'on the exercises each earlier session shares with this one, volume' : 'volume';
+    let line = `Calculated: ${what} is ${dir(pct)} the median of the previous ${baseline.sessions} ${session.name} sessions (${formatShortDate(baseline.from)} – ${formatShortDate(baseline.to)}); the app ${baseline.volumeUnusual ? 'counts this as outside normal variation' : 'counts this as within normal variation'}.`;
+    if (baseline.basis === 'shared') {
+      const total = Math.round(baseline.totalChange * 100);
+      line += ` Total volume, including exercises not shared, is ${total === 0 ? 'level with the median' : `${dir(total)} it`}.`;
+    }
+    if (baseline.tooDifferent) line += ' The sessions did different exercises, with too few in common to compare like for like, so this compares total volume only.';
+    if (session.skipped?.length) line += ` This session skipped ${session.skipped.map((x) => x.name).join(', ')} from its plan.`;
+    const before = previousSameName(history, session)
+      .slice(0, baseline.sessions)
+      .flatMap((s) => (s.skipped ?? []).map((x) => `${x.name} (${formatShortDate(s.startedAt)})`));
+    if (before.length) line += ` The comparison sessions skipped ${before.join(', ')}.`;
+    lines.push('', line);
   }
 
   lines.push(
@@ -115,6 +173,7 @@ export function sessionBrief(history: History, sessionId: string, options: Brief
   for (const s of previous) {
     lines.push(...sessionHeader(s, unit, includeNotes));
     for (const e of s.exercises) lines.push(`- ${e.name}: ${setLine(e.sets, unit)}`);
+    lines.push(...planLines(s));
   }
 
   const findings = session.exercises.flatMap((e) => {
@@ -130,6 +189,7 @@ export function sessionBrief(history: History, sessionId: string, options: Brief
     session.name,
     session.exercises.map((e) => e.exerciseId),
     unit,
+    session.workoutId,
   );
   const targetLines = session.exercises
     .filter((e) => targets[e.exerciseId])
@@ -150,7 +210,7 @@ export function periodBrief(history: History, end: number, options: BriefOptions
   if (!sessions.length) return '';
 
   const lines = [
-    TRAINING_RULES,
+    trainingRules(history, sessions),
     '',
     `PERIOD: ${formatShortDate(sessions[0]!.startedAt)} to ${formatShortDate(sessions[sessions.length - 1]!.startedAt)}, ${sessions.length} sessions.`,
     '',
@@ -184,18 +244,42 @@ export function periodBrief(history: History, end: number, options: BriefOptions
     '',
     'PER EXERCISE, one line per session: date, top set, total reps, volume, average rest',
   );
-  const exercises = Object.values(history.exercises)
-    .map((eh) => ({ ...eh, points: eh.points.filter((p) => p.at > from && p.at <= end) }))
-    .filter((eh) => eh.points.length)
+  // Skips sit among the sessions in date order, so a gap reads as a skip.
+  const skips = new Map<string, { name: string; at: number; text: string }[]>();
+  for (const s of sessions) {
+    for (const x of s.skipped ?? []) {
+      const list = skips.get(x.exerciseId) ?? [];
+      list.push({ name: x.name, at: s.startedAt, text: `skipped (planned${x.reason && REASON[x.reason] ? `, ${REASON[x.reason]}` : ''})` });
+      skips.set(x.exerciseId, list);
+    }
+  }
+  const ids = new Set([...Object.keys(history.exercises), ...skips.keys()]);
+  const exercises = [...ids]
+    .map((id) => {
+      const eh = history.exercises[id];
+      return {
+        exerciseId: id,
+        name: eh?.name ?? skips.get(id)?.[0]?.name ?? id,
+        points: (eh?.points ?? []).filter((p) => p.at > from && p.at <= end),
+        skips: skips.get(id) ?? [],
+      };
+    })
+    .filter((eh) => eh.points.length || eh.skips.length)
     .sort((a, b) => b.points.length - a.points.length);
   for (const eh of exercises) {
     lines.push(`${eh.name}:`);
-    for (const p of eh.points) {
-      const top = p.top > 0 ? `${formatWeight(p.top, unit, false)}×${p.repsAtTop}` : `BW×${p.repsAtTop}`;
-      lines.push(
-        `- ${formatShortDate(p.at)}: ${top}, ${p.totalReps} reps, ${formatVolume(p.volume, unit)}, rest ${p.avgRest != null ? formatDuration(p.avgRest) : '—'}`,
-      );
-    }
+    const rows = [
+      ...eh.points.map((p) => {
+        const top = p.top > 0 ? `${formatWeight(p.top, unit, false)}×${p.repsAtTop}` : `BW×${p.repsAtTop}`;
+        const partial = p.partial ? `, ${p.sets.length} of ${p.plannedSets} planned sets` : '';
+        return {
+          at: p.at,
+          text: `- ${formatShortDate(p.at)}: ${top}, ${p.totalReps} reps, ${formatVolume(p.volume, unit)}, rest ${p.avgRest != null ? formatDuration(p.avgRest) : '—'}${partial}`,
+        };
+      }),
+      ...eh.skips.map((x) => ({ at: x.at, text: `- ${formatShortDate(x.at)}: ${x.text}` })),
+    ].sort((a, b) => a.at - b.at);
+    for (const r of rows) lines.push(r.text);
     const full = history.exercises[eh.exerciseId];
     const found = full ? exerciseFindings({ ...full, points: full.points.filter((p) => p.at <= end) }, unit) : [];
     for (const f of found) lines.push(`  Calculated: ${f.title}. ${f.text}`);

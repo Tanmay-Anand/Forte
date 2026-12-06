@@ -1,5 +1,6 @@
 import { sqlite } from '../client';
 import { bumpRevision } from '@/lib/db-hooks';
+import { countableRest } from '@/features/analysis';
 
 export type SessionSummary = {
   id: string;
@@ -22,7 +23,7 @@ export function getSessionSummary(sessionId: string): SessionSummary | null {
               COALESCE(sn.ended_at, sn.started_at) - sn.started_at AS duration_ms,
               COUNT(CASE WHEN s.drop_index = 0 THEN 1 END) AS set_count,
               COALESCE(SUM(s.weight_kg * s.reps), 0) AS volume,
-              COUNT(DISTINCT se.id) AS exercise_count
+              COUNT(DISTINCT s.session_exercise_id) AS exercise_count
          FROM sessions sn
          LEFT JOIN session_exercises se ON se.session_id = sn.id
          LEFT JOIN sets s ON s.session_exercise_id = se.id AND s.skipped = 0
@@ -46,7 +47,7 @@ export function getHistory(limit = 200, nameFilter?: string): SessionSummary[] {
             COALESCE(sn.ended_at, sn.started_at) - sn.started_at AS duration_ms,
             COUNT(CASE WHEN s.drop_index = 0 THEN 1 END) AS set_count,
             COALESCE(SUM(s.weight_kg * s.reps), 0) AS volume,
-            COUNT(DISTINCT se.id) AS exercise_count
+            COUNT(DISTINCT s.session_exercise_id) AS exercise_count
        FROM sessions sn
        LEFT JOIN session_exercises se ON se.session_id = sn.id
        LEFT JOIN sets s ON s.session_exercise_id = se.id AND s.skipped = 0
@@ -158,10 +159,13 @@ export function getSessionDetail(sessionId: string): HistoryExercise[] {
     name: string;
     skipped: number;
   }>(
+    // A skipped exercise with nothing done is shown by the plan block, not as
+    // an empty exercise here.
     `SELECT se.id, se.exercise_id, e.name, se.skipped
        FROM session_exercises se
        JOIN exercises e ON e.id = se.exercise_id
       WHERE se.session_id = ?
+        AND EXISTS (SELECT 1 FROM sets s WHERE s.session_exercise_id = se.id)
       ORDER BY se.position;`,
     [sessionId],
   );
@@ -181,7 +185,7 @@ export function getSessionDetail(sessionId: string): HistoryExercise[] {
           .map((d) => ({ id: d.id, weight_kg: d.weight_kg, reps: d.reps })),
       }));
     const volume = rows.reduce((sum, s) => sum + (s.skipped ? 0 : s.weight_kg * s.reps), 0);
-    const rests = sets.map((s) => s.rest_before_s).filter((r): r is number => r != null);
+    const rests = sets.map((s) => s.rest_before_s).filter(countableRest);
     const avgRest = rests.length ? rests.reduce((a, b) => a + b, 0) / rests.length : null;
     return { ...ex, sets, volume, avgRest };
   });

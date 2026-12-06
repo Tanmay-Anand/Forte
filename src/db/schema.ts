@@ -22,14 +22,38 @@ export const exercises = sqliteTable(
   (t) => ({ nameIdx: index('idx_exercises_name').on(t.name) }),
 );
 
-/** Exactly seven rows. day_of_week: 1 = Monday ... 7 = Sunday. */
-export const routineDays = sqliteTable('routine_days', {
-  dayOfWeek: integer('day_of_week').primaryKey(),
-  name: text('name'),
-  isRest: integer('is_rest').notNull().default(0),
+/** A named list of exercises (Pull, Push…). Days link to one; any can be started on any day. */
+export const workouts = sqliteTable('workouts', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 });
 
+export const workoutExercises = sqliteTable(
+  'workout_exercises',
+  {
+    id: text('id').primaryKey(),
+    workoutId: text('workout_id').notNull(),
+    exerciseId: text('exercise_id').notNull(),
+    position: integer('position').notNull(),
+    /** How many sets the plan asks for; fewer done makes the exercise "partial". */
+    plannedSets: integer('planned_sets').notNull().default(3),
+  },
+  (t) => ({ workoutIdx: index('idx_wex_workout').on(t.workoutId, t.position) }),
+);
+
+/** Exactly seven rows. day_of_week: 1 = Monday ... 7 = Sunday. */
+export const routineDays = sqliteTable('routine_days', {
+  dayOfWeek: integer('day_of_week').primaryKey(),
+  /** Before presets (v7) the day's own name; now unused, the preset has the name. */
+  name: text('name'),
+  isRest: integer('is_rest').notNull().default(0),
+  updatedAt: integer('updated_at').notNull(),
+  workoutId: text('workout_id'),
+});
+
+/** Superseded by workout_exercises in v7; kept unread so old data stays intact. */
 export const routineExercises = sqliteTable(
   'routine_exercises',
   {
@@ -65,6 +89,10 @@ export const sessions = sqliteTable(
     pendingRestS: integer('pending_rest_s'),
     /** 1–5 rating of the whole session, given after Finish. null = not rated. */
     effort: integer('effort'),
+    /** The preset it was started from; matches past sessions across renames. */
+    workoutId: text('workout_id'),
+    /** 1 when the plan was kept (planned sets, skips). 0 for sessions before v7. */
+    planRecorded: integer('plan_recorded').notNull().default(0),
   },
   (t) => ({ startedIdx: index('idx_sessions_started').on(t.startedAt) }),
 );
@@ -77,8 +105,14 @@ export const sessionExercises = sqliteTable(
     sessionId: text('session_id').notNull(),
     exerciseId: text('exercise_id').notNull(),
     position: integer('position').notNull(),
+    /** A planned exercise not done: skipped on purpose, or not reached before Finish. */
     skipped: integer('skipped').notNull().default(0),
+    /** Added on the day; not in the plan. */
     adHoc: integer('ad_hoc').notNull().default(0),
+    /** Sets the plan asked for, copied from the preset at start. Null for extras and old sessions. */
+    plannedSets: integer('planned_sets'),
+    /** time | fatigue | equipment | discomfort | not_reached | null */
+    skipReason: text('skip_reason'),
   },
   (t) => ({ sessionIdx: index('idx_sex_session').on(t.sessionId, t.position) }),
 );
@@ -205,6 +239,8 @@ export const labResults = sqliteTable(
 
 export type Exercise = typeof exercises.$inferSelect;
 export type RoutineDay = typeof routineDays.$inferSelect;
+export type Workout = typeof workouts.$inferSelect;
+export type WorkoutExercise = typeof workoutExercises.$inferSelect;
 export type RoutineExercise = typeof routineExercises.$inferSelect;
 export type Session = typeof sessions.$inferSelect;
 export type SessionExercise = typeof sessionExercises.$inferSelect;

@@ -21,6 +21,10 @@ export type SessionRowIn = {
   note: string | null;
   /** 1–5, null when not rated. Missing in exports made before v3. */
   effort?: number | null;
+  /** The preset it was started from (v7+); past sessions of a preset match by it across renames. */
+  workout_id?: string | null;
+  /** 1 when the session kept its plan (v7+). Missing or 0: only what was done is known. */
+  plan_recorded?: number | null;
 };
 
 export type ExerciseRowIn = {
@@ -37,6 +41,12 @@ export type SessionExerciseRowIn = {
   exercise_id: string;
   position: number;
   skipped: number;
+  /** 1 for an exercise added on the day (not in the plan). */
+  ad_hoc?: number | null;
+  /** Sets the plan asked for (v7+). */
+  planned_sets?: number | null;
+  /** time | fatigue | equipment | discomfort | not_reached (v7+). */
+  skip_reason?: string | null;
 };
 
 export type SetRowIn = {
@@ -91,6 +101,20 @@ export type ExerciseEntry = {
   avgRest: number | null;
   /** Best Epley estimate across the sets. For comparison only, never shown as a max. */
   e1rm: number;
+  /** Sets the plan asked for; null when not recorded (sessions before plan tracking, or extras). */
+  plannedSets?: number | null;
+  /** Done with fewer sets than planned. */
+  partial?: boolean;
+  /** Added on the day, not in the plan. Only known for sessions that kept their plan. */
+  extra?: boolean;
+};
+
+/** A planned exercise that wasn't done. */
+export type SkippedExercise = {
+  exerciseId: string;
+  name: string;
+  /** time | fatigue | equipment | discomfort | not_reached, or null when none given. */
+  reason: string | null;
 };
 
 export type SessionEntry = {
@@ -104,11 +128,17 @@ export type SessionEntry = {
   exercises: ExerciseEntry[];
   setCount: number;
   volume: number;
+  workoutId?: string | null;
+  /** True when the session kept its plan, so skipped, partial and extra are known. */
+  planRecorded?: boolean;
+  /** Planned exercises not done. Empty when the plan wasn't recorded. */
+  skipped?: SkippedExercise[];
 };
 
 export type ExercisePoint = ExerciseEntry & {
   sessionId: string;
   sessionName: string;
+  workoutId?: string | null;
   at: number;
 };
 

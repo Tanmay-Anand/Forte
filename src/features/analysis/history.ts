@@ -17,6 +17,20 @@ export const DAY_MS = 86_400_000;
  */
 export const MAX_REST_FOR_AVERAGES_S = 20 * 60;
 
+/**
+ * Rests shorter than this are logging slips, not rests: two sets logged one
+ * straight after the other (Start set, then Complete, then the next set at
+ * once). Nobody re-racks and does a working set in under 15 s. Drops are not
+ * affected: they have no rest of their own. 15 s rather than 30 s, because
+ * short real rests exist (calf raises, abs).
+ */
+export const MIN_REST_FOR_AVERAGES_S = 15;
+
+/** A rest that says something about recovery: neither a logging slip nor a break. */
+export function countableRest(rest: number | null | undefined): rest is number {
+  return rest != null && rest >= MIN_REST_FOR_AVERAGES_S && rest <= MAX_REST_FOR_AVERAGES_S;
+}
+
 export function mean(values: number[]): number | null {
   return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
 }
@@ -36,7 +50,10 @@ export function estimateOneRepMax(weightKg: number, reps: number): number {
 
 /**
  * Joins the flat tables into completed sessions with their performed sets.
- * Skipped sets and skipped exercises are excluded, as in every Forte query.
+ * Skipped sets are excluded, as in every Forte query. A planned exercise that
+ * wasn't done is listed in `skipped` (sessions that kept their plan only), and
+ * one done with fewer sets than planned is marked `partial`. An exercise
+ * marked skipped that still has sets (possible before v7) keeps its sets.
  */
 export function buildHistory(input: HistoryInput): History {
   const exerciseById = new Map(input.exercises.map((e) => [e.id, e]));
@@ -58,7 +75,6 @@ export function buildHistory(input: HistoryInput): History {
 
   const seBySession = new Map<string, HistoryInput['sessionExercises']>();
   for (const se of input.sessionExercises) {
-    if (se.skipped) continue;
     const list = seBySession.get(se.session_id) ?? [];
     list.push(se);
     seBySession.set(se.session_id, list);
@@ -68,16 +84,27 @@ export function buildHistory(input: HistoryInput): History {
     .filter((s) => s.status === 'completed')
     .sort((a, b) => a.started_at - b.started_at)
     .map((s) => {
-      const exercises = (seBySession.get(s.id) ?? [])
-        .sort((a, b) => a.position - b.position)
+      const planRecorded = Boolean(s.plan_recorded);
+      const ordered = (seBySession.get(s.id) ?? []).sort((a, b) => a.position - b.position);
+      const skipped = planRecorded
+        ? ordered
+            .filter((se) => !se.ad_hoc && !(setsBySe.get(se.id)?.length))
+            .map((se) => ({
+              exerciseId: se.exercise_id,
+              name: exerciseById.get(se.exercise_id)?.name ?? 'Unknown exercise',
+              reason: se.skip_reason ?? null,
+            }))
+        : [];
+      const exercises = ordered
         .map((se): ExerciseEntry | null => {
           const sets = (setsBySe.get(se.id) ?? []).sort((a, b) => a.setNumber - b.setNumber);
           if (!sets.length) return null;
           const exercise = exerciseById.get(se.exercise_id);
+          const plannedSets = planRecorded && !se.ad_hoc ? (se.planned_sets ?? null) : null;
           const top = Math.max(...sets.map((x) => x.weightKg));
           const rests = sets
             .map((x) => x.restBeforeS)
-            .filter((r): r is number => r != null && r <= MAX_REST_FOR_AVERAGES_S);
+            .filter(countableRest);
           return {
             exerciseId: se.exercise_id,
             name: exercise?.name ?? 'Unknown exercise',
@@ -94,6 +121,9 @@ export function buildHistory(input: HistoryInput): History {
             ),
             avgRest: mean(rests),
             e1rm: Math.max(...sets.map((x) => estimateOneRepMax(x.weightKg, x.reps))),
+            plannedSets,
+            partial: plannedSets != null && sets.length < plannedSets,
+            extra: planRecorded && Boolean(se.ad_hoc),
           };
         })
         .filter((e): e is ExerciseEntry => e !== null);
@@ -108,6 +138,9 @@ export function buildHistory(input: HistoryInput): History {
         exercises,
         setCount: exercises.reduce((a, e) => a + e.sets.length, 0),
         volume: exercises.reduce((a, e) => a + e.volume, 0),
+        workoutId: s.workout_id ?? null,
+        planRecorded,
+        skipped,
       };
     })
     .filter((s) => s.setCount > 0);
@@ -122,7 +155,7 @@ export function buildHistory(input: HistoryInput): History {
         isBodyweight: e.isBodyweight,
         points: [],
       });
-      entry.points.push({ ...e, sessionId: s.id, sessionName: s.name, at: s.startedAt });
+      entry.points.push({ ...e, sessionId: s.id, sessionName: s.name, workoutId: s.workoutId ?? null, at: s.startedAt });
     }
   }
 
@@ -133,10 +166,22 @@ export function findSession(history: History, sessionId: string): SessionEntry |
   return history.sessions.find((s) => s.id === sessionId) ?? null;
 }
 
-/** Earlier completed sessions of the same workout name, newest first. */
+/**
+ * True when two sessions are the same workout: the same preset when both know
+ * it (so a renamed preset keeps its history), else the same name.
+ */
+export function sameWorkout(
+  a: { name: string; workoutId?: string | null },
+  b: { name: string; workoutId?: string | null },
+): boolean {
+  if (a.workoutId && b.workoutId) return a.workoutId === b.workoutId;
+  return a.name === b.name;
+}
+
+/** Earlier completed sessions of the same workout, newest first. */
 export function previousSameName(history: History, session: SessionEntry): SessionEntry[] {
   return history.sessions
-    .filter((s) => s.name === session.name && s.startedAt < session.startedAt)
+    .filter((s) => sameWorkout(s, session) && s.startedAt < session.startedAt)
     .reverse();
 }
 

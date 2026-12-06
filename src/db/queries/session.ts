@@ -1,7 +1,7 @@
 import { sqlite } from '../client';
 import { newId } from '@/lib/id';
 import { bumpRevision } from '@/lib/db-hooks';
-import { getDay, getDayExercises, getExercise } from './routine';
+import { getDay, getExercise, getWorkout, getWorkoutExercises } from './routine';
 import { restElapsedSeconds, type RestState } from '@/features/workout/rest-timer';
 import { choosePrefill, type Prefill } from '@/features/workout/prefill';
 import type { Equipment } from '@/data/exercises.seed';
@@ -19,7 +19,19 @@ export type SessionRow = {
   rest_paused_at: number | null;
   rest_accumulated_s: number;
   pending_rest_s: number | null;
+  workout_id: string | null;
+  /** 1 when this session keeps its plan (planned sets, skips); 0 before v7. */
+  plan_recorded: number;
 };
+
+/** Why a planned exercise wasn't done. All optional; not_reached is set by Finish. */
+export type SkipReason = 'time' | 'fatigue' | 'equipment' | 'discomfort' | 'not_reached';
+export const SKIP_REASONS: { id: Exclude<SkipReason, 'not_reached'>; label: string }[] = [
+  { id: 'time', label: 'Time' },
+  { id: 'fatigue', label: 'Fatigue' },
+  { id: 'equipment', label: 'Equipment' },
+  { id: 'discomfort', label: 'Discomfort' },
+];
 
 export type SessionExerciseRow = {
   id: string;
@@ -27,6 +39,9 @@ export type SessionExerciseRow = {
   position: number;
   skipped: number;
   ad_hoc: number;
+  /** From the preset at start; null for extras and sessions before v7. */
+  planned_sets: number | null;
+  skip_reason: SkipReason | null;
   name: string;
   equipment: Equipment;
   weight_step: number;
@@ -62,7 +77,7 @@ export function getSession(id: string): SessionRow | null {
 
 export function getSessionExercises(sessionId: string): SessionExerciseRow[] {
   return sqlite.getAllSync<SessionExerciseRow>(
-    `SELECT se.id, se.exercise_id, se.position, se.skipped, se.ad_hoc,
+    `SELECT se.id, se.exercise_id, se.position, se.skipped, se.ad_hoc, se.planned_sets, se.skip_reason,
             e.name, e.equipment, e.weight_step, e.is_bodyweight
        FROM session_exercises se
        JOIN exercises e ON e.id = se.exercise_id
@@ -120,28 +135,34 @@ export function getPreviousPerformance(
 
 // ------------------------------------------------------------ session write
 
-/** Starts a session from a routine day, or an empty ad-hoc session. */
-export function startSession(dayOfWeek: number, nameOverride?: string): string {
+/**
+ * Starts a session from the day's preset, or from another preset chosen for
+ * today only (the plan for the week is unchanged). The preset's exercises and
+ * planned sets are copied in, so editing the preset later never rewrites it.
+ */
+export function startSession(dayOfWeek: number, options: { workoutId?: string } = {}): string {
   const existing = getActiveSession();
   if (existing) return existing.id;
 
   const day = getDay(dayOfWeek);
-  const planned = getDayExercises(dayOfWeek);
+  const workoutId = options.workoutId ?? (day && !day.is_rest ? day.workout_id : null);
+  const workout = workoutId ? getWorkout(workoutId) : null;
+  const planned = workout ? getWorkoutExercises(workout.id) : [];
   const id = newId('s_');
-  const name = nameOverride ?? day?.name ?? 'Workout';
+  const name = workout?.name ?? 'Workout';
 
   sqlite.withTransactionSync(() => {
     sqlite.runSync(
       `INSERT INTO sessions (id, day_of_week, name, started_at, status, current_index,
-                             rest_accumulated_s)
-       VALUES (?, ?, ?, ?, 'active', 0, 0);`,
-      [id, dayOfWeek, name, Date.now()],
+                             rest_accumulated_s, workout_id, plan_recorded)
+       VALUES (?, ?, ?, ?, 'active', 0, 0, ?, 1);`,
+      [id, dayOfWeek, name, Date.now(), workout?.id ?? null],
     );
     planned.forEach((item, index) => {
       sqlite.runSync(
-        `INSERT INTO session_exercises (id, session_id, exercise_id, position, skipped, ad_hoc)
-         VALUES (?, ?, ?, ?, 0, 0);`,
-        [newId('sx_'), id, item.exercise_id, index],
+        `INSERT INTO session_exercises (id, session_id, exercise_id, position, skipped, ad_hoc, planned_sets)
+         VALUES (?, ?, ?, ?, 0, 0, ?);`,
+        [newId('sx_'), id, item.exercise_id, index, item.planned_sets],
       );
     });
   });
@@ -204,9 +225,25 @@ export function insertExercisesIntoSession(
   bumpRevision();
 }
 
+/**
+ * Skips a planned exercise, or brings it back (the reason goes with it). An
+ * exercise that already has sets isn't skipped: moving on from it records it
+ * as partial, and its sets stay in the log.
+ */
 export function setExerciseSkipped(sessionExerciseId: string, skipped: boolean): void {
-  sqlite.runSync(`UPDATE session_exercises SET skipped = ? WHERE id = ?;`, [
-    skipped ? 1 : 0,
+  sqlite.runSync(
+    `UPDATE session_exercises SET skipped = ?, skip_reason = NULL
+      WHERE id = ? AND (? = 0 OR NOT EXISTS (
+        SELECT 1 FROM sets s WHERE s.session_exercise_id = session_exercises.id AND s.skipped = 0));`,
+    [skipped ? 1 : 0, sessionExerciseId, skipped ? 1 : 0],
+  );
+  bumpRevision();
+}
+
+/** The optional reason after a skip; null clears it. */
+export function setSkipReason(sessionExerciseId: string, reason: SkipReason | null): void {
+  sqlite.runSync(`UPDATE session_exercises SET skip_reason = ? WHERE id = ? AND skipped = 1;`, [
+    reason,
     sessionExerciseId,
   ]);
   bumpRevision();
@@ -500,13 +537,34 @@ export function completeSession(sessionId: string): void {
         WHERE id = ?;`,
       [Date.now(), sessionId],
     );
-    // Discard exercises that were never touched, so the log reflects reality.
-    sqlite.runSync(
-      `DELETE FROM session_exercises
-        WHERE session_id = ?
-          AND NOT EXISTS (SELECT 1 FROM sets s WHERE s.session_exercise_id = session_exercises.id);`,
-      [sessionId],
-    );
+    const session = getSession(sessionId);
+    if (session?.plan_recorded) {
+      // The plan is kept: a planned exercise with nothing done is recorded as
+      // skipped ("not reached" unless a reason was given), so the log can tell
+      // "skipped today" from "not in this workout".
+      sqlite.runSync(
+        `UPDATE session_exercises
+            SET skipped = 1, skip_reason = COALESCE(skip_reason, 'not_reached')
+          WHERE session_id = ? AND ad_hoc = 0
+            AND NOT EXISTS (SELECT 1 FROM sets s WHERE s.session_exercise_id = session_exercises.id AND s.skipped = 0);`,
+        [sessionId],
+      );
+      // Extras added but never done were never part of anything.
+      sqlite.runSync(
+        `DELETE FROM session_exercises
+          WHERE session_id = ? AND ad_hoc = 1
+            AND NOT EXISTS (SELECT 1 FROM sets s WHERE s.session_exercise_id = session_exercises.id);`,
+        [sessionId],
+      );
+    } else {
+      // Sessions started before v7: as before, untouched exercises go.
+      sqlite.runSync(
+        `DELETE FROM session_exercises
+          WHERE session_id = ?
+            AND NOT EXISTS (SELECT 1 FROM sets s WHERE s.session_exercise_id = session_exercises.id);`,
+        [sessionId],
+      );
+    }
   });
   bumpRevision();
 }

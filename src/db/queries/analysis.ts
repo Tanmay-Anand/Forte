@@ -30,14 +30,14 @@ export function loadHistory(): History {
 
   const input: HistoryInput = {
     sessions: sqlite.getAllSync(
-      `SELECT id, name, started_at, ended_at, status, note, effort
+      `SELECT id, name, started_at, ended_at, status, note, effort, workout_id, plan_recorded
          FROM sessions WHERE status = 'completed';`,
     ),
     exercises: sqlite.getAllSync(
       `SELECT id, name, muscle_group, is_bodyweight, weight_step FROM exercises;`,
     ),
     sessionExercises: sqlite.getAllSync(
-      `SELECT se.id, se.session_id, se.exercise_id, se.position, se.skipped
+      `SELECT se.id, se.session_id, se.exercise_id, se.position, se.skipped, se.ad_hoc, se.planned_sets, se.skip_reason
          FROM session_exercises se
          JOIN sessions sn ON sn.id = se.session_id AND sn.status = 'completed';`,
     ),
