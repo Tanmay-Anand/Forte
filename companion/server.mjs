@@ -16,7 +16,7 @@
  * backups from the paired phone.
  */
 import http from 'node:http';
-import { readFile, readdir, stat } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -51,6 +51,9 @@ const MAX_BODY = 256 * 1024;
 const WINDOW_MS = 56 * 86_400_000;
 const PAIRING_FILE = path.join(ROOT, 'pairing.json');
 const RECEIVED_DIR = path.join(ROOT, 'received');
+/** Saved Ask conversations, one JSON file each (git-ignored, like received/). */
+const CHATS_DIR = path.join(ROOT, 'chats');
+const MAX_CHAT_BODY = 4 * 1024 * 1024;
 const SYNC_HOST = process.env.FORTE_SYNC_HOST ?? '0.0.0.0';
 const SYNC_LISTEN_PORT = Number(process.env.FORTE_SYNC_PORT) || SYNC_PORT;
 
@@ -58,6 +61,8 @@ const STATIC = {
   '/': ['web/index.html', 'text/html; charset=utf-8'],
   '/app.js': ['web/app.js', 'text/javascript; charset=utf-8'],
   '/app.css': ['web/app.css', 'text/css; charset=utf-8'],
+  // Colour variables generated from src/ui/tokens.ts by tools/companion-theme.mjs.
+  '/theme.css': ['web/theme.css', 'text/css; charset=utf-8'],
   '/body-map.js': ['web/body-map.js', 'text/javascript; charset=utf-8'],
 };
 STATIC['/body-data.js'] = ['web/body-data.js', 'text/javascript; charset=utf-8'];
@@ -211,7 +216,9 @@ function analysis(found, bundle) {
       const top = (p) => (p.top > 0 ? `${formatWeight(p.top, unit)} × ${p.repsAtTop}` : `${p.repsAtTop} reps`);
       const target = nextTarget(latest.sets, latest.weightStep, unit);
       return {
+        id: eh.exerciseId,
         name: eh.name,
+        muscle: eh.muscleGroup,
         then: top(first),
         latest: top(latest),
         up: latest.top > first.top,
@@ -220,6 +227,13 @@ function analysis(found, bundle) {
         target: target ? formatTarget(target, unit) : null,
         targetWhy: target?.reason ?? null,
         trend: eh.window.map((p) => p.e1rm || p.repsAtTop),
+        // One row per session in the window, for the lift detail.
+        points: eh.window.map((p) => ({
+          date: formatShortDate(p.at),
+          top: top(p),
+          sets: p.sets.map((x) => (x.weightKg > 0 ? `${trimNumber(unit === 'kg' ? x.weightKg : x.weightKg * 2.2046226218, 1)} × ${x.reps}` : `${x.reps}`)).join(' · '),
+          value: p.e1rm || p.repsAtTop,
+        })),
       };
     });
 
@@ -234,6 +248,26 @@ function analysis(found, bundle) {
   }
   const lab = labSeries(bundle);
   const mw = muscleWeeks(history, now, 12);
+
+  // The last two weeks, Monday first, for the Overview grid.
+  const today = new Date(now);
+  today.setHours(0, 0, 0, 0);
+  const monday = new Date(today);
+  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7) - 7);
+  const days = Array.from({ length: 14 }, (_, i) => {
+    const start = new Date(monday);
+    start.setDate(start.getDate() + i);
+    const end = new Date(start);
+    end.setDate(end.getDate() + 1);
+    const done = history.sessions.filter((x) => x.startedAt >= start.getTime() && x.startedAt < end.getTime());
+    return {
+      day: start.toLocaleDateString('en-GB', { weekday: 'short' }),
+      date: start.getDate(),
+      today: start.getTime() === today.getTime(),
+      future: start.getTime() > today.getTime(),
+      sessions: done.map((x) => ({ name: x.name, volume: formatVolume(x.volume, unit), sets: x.setCount })),
+    };
+  });
 
   return {
     file: found.file,
@@ -256,7 +290,14 @@ function analysis(found, bundle) {
         sub: 'last 8 weeks',
         icon: 'clock',
       },
+      {
+        label: 'Lifts up',
+        value: lifts.length ? `${lifts.filter((l) => l.up).length} of ${lifts.length}` : '—',
+        sub: 'top set, last 8 weeks',
+        icon: 'trending-up',
+      },
     ],
+    days,
     last: last
       ? {
           name: last.name,
@@ -282,6 +323,10 @@ function analysis(found, bundle) {
       volume: formatVolume(s.volume, unit),
       effort: effortLabel(s.effort),
       note: options.includeNotes ? s.note : null,
+      exercises: s.exercises.map((e) => ({
+        name: e.name,
+        sets: e.sets.map((x) => (x.weightKg > 0 ? `${trimNumber(unit === 'kg' ? x.weightKg : x.weightKg * 2.2046226218, 1)} × ${x.reps}` : `${x.reps}`)).join(' · '),
+      })),
     })),
     body: {
       weights: weights.map((m) => ({ date: formatShortDate(m.measured_at), value: unit === 'kg' ? m.value : m.value * 2.2046226218 })),
@@ -317,6 +362,12 @@ function analysis(found, bundle) {
         value: v.value != null ? `${trimNumber(v.value, 2)}${v.unit ? ` ${v.unit}` : ''}` : (v.valueText ?? '—'),
         date: formatShortDate(v.at),
         flag: labFlag(v),
+        // For the range bar: the latest numeric value against the lab's range.
+        num: v.value,
+        low: v.refLow,
+        high: v.refHigh,
+        range: v.refLow != null && v.refHigh != null ? `${trimNumber(v.refLow, 2)}–${trimNumber(v.refHigh, 2)}` : v.refHigh != null ? `under ${trimNumber(v.refHigh, 2)}` : v.refLow != null ? `over ${trimNumber(v.refLow, 2)}` : null,
+        points: s.values.map((x) => ({ date: formatShortDate(x.at), value: x.value != null ? `${trimNumber(x.value, 2)}${x.unit ? ` ${x.unit}` : ''}` : (x.valueText ?? '—') })),
         history: s.values.map((x) => `${formatShortDate(x.at)}: ${x.value != null ? trimNumber(x.value, 2) : (x.valueText ?? '—')}`).join(' · '),
       };
     }),
@@ -332,13 +383,13 @@ function send(res, status, type, body) {
 
 const json = (res, status, value) => send(res, status, 'application/json', JSON.stringify(value));
 
-function readBody(req) {
+function readBody(req, max = MAX_BODY) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > MAX_BODY) reject(new Error('too large'));
+      if (size > max) reject(new Error('too large'));
       else chunks.push(c);
     });
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
@@ -347,6 +398,57 @@ function readBody(req) {
 }
 
 const KINDS = new Set(['session', 'period', 'health']);
+
+/** A chat as the page sent it, reduced to what Ask needs and nothing else. */
+function cleanChat(id, c) {
+  const messages = (Array.isArray(c?.messages) ? c.messages : [])
+    .filter((m) => (m?.role === 'user' || m?.role === 'assistant') && typeof m.content === 'string')
+    .slice(-200)
+    .map((m) => ({
+      role: m.role,
+      content: m.content.slice(0, 20000),
+      ...(typeof m.by === 'string' ? { by: m.by.slice(0, 120) } : {}),
+      ...(m.error ? { error: true } : {}),
+    }));
+  const first = messages.find((m) => m.role === 'user');
+  return {
+    id,
+    context: KINDS.has(c?.context) ? c.context : 'session',
+    ids: Array.isArray(c?.ids) ? c.ids.filter((x) => typeof x === 'string').slice(0, 200) : [],
+    title: (first?.content ?? 'New chat').replace(/\s+/g, ' ').trim().slice(0, 80),
+    createdAt: Number(c?.createdAt) || Date.now(),
+    updatedAt: Date.now(),
+    messages,
+  };
+}
+
+/** Saved chats, newest first, without their messages. */
+async function listChats() {
+  let names;
+  try {
+    names = await readdir(CHATS_DIR);
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const name of names.filter((n) => CHAT_FILE.test(n))) {
+    try {
+      const c = JSON.parse(await readFile(path.join(CHATS_DIR, name), 'utf8'));
+      out.push({
+        id: c.id,
+        title: c.title,
+        context: c.context,
+        updatedAt: c.updatedAt,
+        questions: (c.messages ?? []).filter((m) => m.role === 'user').length,
+      });
+    } catch {
+      /* a half-written or hand-edited file: leave it out */
+    }
+  }
+  return out.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+const CHAT_ID = /^[a-z0-9-]{8,64}$/;
+const CHAT_FILE = /^[a-z0-9-]{8,64}\.json$/;
 const PROVIDER_IDS = new Set(['claude', 'chatgpt', 'gemini', 'ollama']);
 
 const server = http.createServer(async (req, res) => {
@@ -401,6 +503,30 @@ const server = http.createServer(async (req, res) => {
       const started = Date.now();
       const reply = await ask(provider, { system, messages: clean, model });
       return json(res, 200, { ...reply, ms: Date.now() - started });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/chats') {
+      return json(res, 200, { chats: await listChats() });
+    }
+    const chatId = url.pathname.startsWith('/api/chats/') ? url.pathname.slice('/api/chats/'.length) : null;
+    if (chatId !== null) {
+      if (!CHAT_ID.test(chatId)) return json(res, 400, { error: 'Bad chat id.' });
+      const chatFile = path.join(CHATS_DIR, `${chatId}.json`);
+      if (req.method === 'GET') {
+        if (!existsSync(chatFile)) return json(res, 404, { error: 'No such chat.' });
+        return send(res, 200, 'application/json', await readFile(chatFile));
+      }
+      if (req.method === 'PUT') {
+        const chat = cleanChat(chatId, JSON.parse(await readBody(req, MAX_CHAT_BODY)));
+        await mkdir(CHATS_DIR, { recursive: true });
+        // Write then rename, so a crash never leaves half a chat behind.
+        await writeFile(`${chatFile}.tmp`, JSON.stringify(chat));
+        await rename(`${chatFile}.tmp`, chatFile);
+        return json(res, 200, { ok: true, updatedAt: chat.updatedAt });
+      }
+      if (req.method === 'DELETE') {
+        await unlink(chatFile).catch(() => {});
+        return json(res, 200, { ok: true });
+      }
     }
     send(res, 404, 'text/plain', 'Not found');
   } catch (error) {
