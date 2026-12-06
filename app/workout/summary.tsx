@@ -16,14 +16,15 @@ import { loadHistory } from '@/db/queries/analysis';
 import {
   compareSession,
   findSession,
-  nextTarget,
   sessionBaseline,
   sessionBrief,
   sessionRecords,
+  workoutTargets,
   type NextTarget,
 } from '@/features/analysis';
 import { EffortPicker } from '@/features/summary/EffortPicker';
 import { MusclesWorked } from '@/features/summary/MusclesWorked';
+import { PlanOutcome } from '@/features/summary/PlanOutcome';
 import {
   ComparisonRows,
   NextTimeList,
@@ -77,12 +78,13 @@ export default function SummaryScreen() {
   const records = id ? sessionRecords(history, id, unit) : [];
   const baseline = id ? sessionBaseline(history, id) : null;
   const session = id ? findSession(history, id) : null;
+  // The same rule as Today and the export: dated, and one bad session doesn't set it.
+  const byExercise = session
+    ? workoutTargets(history, session.name, session.exercises.map((e) => e.exerciseId), unit, session.workoutId)
+    : {};
   const targets = session
     ? session.exercises
-        .map((e) => ({
-          name: e.name,
-          target: nextTarget(e.sets, e.weightStep, unit),
-        }))
+        .map((e) => ({ name: e.name, target: byExercise[e.exerciseId] ?? null }))
         .filter((x): x is { name: string; target: NextTarget } => x.target !== null)
     : [];
 
@@ -152,6 +154,8 @@ export default function SummaryScreen() {
             {usualVolumeLine(baseline, summary.name, unit)}
           </Text>
         ) : null}
+
+        {session ? <PlanOutcome session={session} /> : null}
 
         {session ? <MusclesWorked session={session} compact /> : null}
 

@@ -1,4 +1,5 @@
 import { sqlite } from '../client';
+import { MAX_REST_FOR_AVERAGES_S, MIN_REST_FOR_AVERAGES_S } from '@/features/analysis';
 
 /**
  * Progression aggregates — IMPLEMENTATION_PLAN.md section 4.
@@ -31,7 +32,7 @@ export function getProgressSeries(exerciseId: string): ProgressPoint[] {
             MAX(s.weight_kg)                              AS top_weight,
             SUM(s.weight_kg * s.reps)                     AS volume,
             SUM(CASE WHEN s.drop_index = 0 THEN s.reps END) AS total_reps,
-            AVG(s.rest_before_s)                          AS avg_rest,
+            AVG(CASE WHEN s.rest_before_s BETWEEN ${MIN_REST_FOR_AVERAGES_S} AND ${MAX_REST_FOR_AVERAGES_S} THEN s.rest_before_s END) AS avg_rest,
             COUNT(CASE WHEN s.drop_index = 0 THEN 1 END)  AS set_count,
             0                                             AS top_weight_reps
        FROM sets s
@@ -82,7 +83,7 @@ export function getProgressSummary(exerciseId: string): ProgressSummary | null {
             MAX(CASE WHEN s.drop_index = 0 THEN s.reps END) AS best_reps,
             SUM(s.weight_kg * s.reps) AS total_volume,
             COUNT(DISTINCT sn.id) AS session_count,
-            AVG(s.rest_before_s) AS avg_rest
+            AVG(CASE WHEN s.rest_before_s BETWEEN ${MIN_REST_FOR_AVERAGES_S} AND ${MAX_REST_FOR_AVERAGES_S} THEN s.rest_before_s END) AS avg_rest
        FROM sets s
        JOIN session_exercises se ON se.id = s.session_exercise_id
        JOIN sessions sn ON sn.id = se.session_id

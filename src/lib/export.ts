@@ -2,6 +2,7 @@ import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { sqlite } from '@/db/client';
 import { invalidateHistory } from '@/db/queries/analysis';
+import { rebuildWorkoutsFromRoutine } from '@/db/presets-migrate';
 import { bumpRevision } from './db-hooks';
 import { newId } from './id';
 
@@ -18,8 +19,12 @@ import { newId } from './id';
  * Version 1 files still import; they leave health data untouched.
  * 3 adds sets.drop_index (drop sets). An older app refuses a version 3 file
  * rather than reading each drop as an extra set.
+ * 4 adds workout presets (workouts, workoutExercises, routine_days.workout_id)
+ * and the plan kept with each session (planned_sets, skip_reason, ad_hoc,
+ * plan_recorded). An older file builds its presets from its routine days, and
+ * its sessions import as not having kept their plan.
  */
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 type Bundle = {
   format: 'forte-export';
@@ -28,6 +33,8 @@ type Bundle = {
   exercises: unknown[];
   routineDays: unknown[];
   routineExercises: unknown[];
+  workouts?: unknown[];
+  workoutExercises?: unknown[];
   sessions: unknown[];
   sessionExercises: unknown[];
   sets: unknown[];
@@ -49,6 +56,8 @@ function collect(): Bundle {
     exercises: all('exercises'),
     routineDays: all('routine_days'),
     routineExercises: all('routine_exercises'),
+    workouts: all('workouts'),
+    workoutExercises: all('workout_exercises'),
     sessions: all('sessions'),
     sessionExercises: all('session_exercises'),
     sets: all('sets'),
@@ -182,6 +191,9 @@ export function importJson(raw: string): ImportResult {
     sqlite.execSync('DELETE FROM session_exercises;');
     sqlite.execSync('DELETE FROM sessions;');
     sqlite.execSync('DELETE FROM routine_exercises;');
+    sqlite.execSync('UPDATE routine_days SET workout_id = NULL;');
+    sqlite.execSync('DELETE FROM workout_exercises;');
+    sqlite.execSync('DELETE FROM workouts;');
 
     for (const e of exercises) {
       const found = sqlite.getFirstSync<{ id: string }>(
@@ -201,14 +213,33 @@ export function importJson(raw: string): ImportResult {
       }
     }
 
+    const hasPresets = Array.isArray(bundle.workouts);
+    for (const w of (bundle.workouts ?? []) as { id: string; name: string; created_at: number; updated_at: number }[]) {
+      sqlite.runSync('INSERT INTO workouts (id, name, created_at, updated_at) VALUES (?, ?, ?, ?);', [
+        w.id,
+        w.name,
+        w.created_at ?? Date.now(),
+        w.updated_at ?? Date.now(),
+      ]);
+    }
+    for (const x of (bundle.workoutExercises ?? []) as Record<string, unknown>[]) {
+      const mapped = idMap.get(x.exercise_id as string);
+      if (!mapped) continue;
+      sqlite.runSync(
+        `INSERT INTO workout_exercises (id, workout_id, exercise_id, position, planned_sets) VALUES (?, ?, ?, ?, ?);`,
+        [x.id as string, x.workout_id as string, mapped, x.position as number, (x.planned_sets ?? 3) as number],
+      );
+    }
+
     for (const d of bundle.routineDays as {
       day_of_week: number;
       name: string | null;
       is_rest: number;
+      workout_id?: string | null;
     }[]) {
       sqlite.runSync(
-        `UPDATE routine_days SET name = ?, is_rest = ?, updated_at = ? WHERE day_of_week = ?;`,
-        [d.name, d.is_rest, Date.now(), d.day_of_week],
+        `UPDATE routine_days SET name = ?, is_rest = ?, workout_id = ?, updated_at = ? WHERE day_of_week = ?;`,
+        [d.name, d.is_rest, hasPresets ? (d.workout_id ?? null) : null, Date.now(), d.day_of_week],
       );
     }
 
@@ -231,8 +262,8 @@ export function importJson(raw: string): ImportResult {
       sqlite.runSync(
         `INSERT INTO sessions (id, day_of_week, name, started_at, ended_at, status, note,
                                current_index, rest_started_at, rest_paused_at,
-                               rest_accumulated_s, pending_rest_s, effort)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, NULL, ?);`,
+                               rest_accumulated_s, pending_rest_s, effort, workout_id, plan_recorded)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, NULL, ?, ?, ?);`,
         [
           s.id as string,
           (s.day_of_week ?? null) as number | null,
@@ -243,6 +274,8 @@ export function importJson(raw: string): ImportResult {
           (s.note ?? null) as string | null,
           (s.current_index ?? 0) as number,
           (s.effort ?? null) as number | null,
+          (s.workout_id ?? null) as string | null,
+          (s.plan_recorded ?? 0) as number,
         ],
       );
     }
@@ -251,8 +284,9 @@ export function importJson(raw: string): ImportResult {
       const mapped = idMap.get(se.exercise_id as string);
       if (!mapped) continue;
       sqlite.runSync(
-        `INSERT INTO session_exercises (id, session_id, exercise_id, position, skipped, ad_hoc)
-         VALUES (?, ?, ?, ?, ?, ?);`,
+        `INSERT INTO session_exercises (id, session_id, exercise_id, position, skipped, ad_hoc,
+                                        planned_sets, skip_reason)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
         [
           se.id as string,
           se.session_id as string,
@@ -260,6 +294,8 @@ export function importJson(raw: string): ImportResult {
           se.position as number,
           (se.skipped ?? 0) as number,
           (se.ad_hoc ?? 0) as number,
+          (se.planned_sets ?? null) as number | null,
+          (se.skip_reason ?? null) as string | null,
         ],
       );
     }
@@ -284,6 +320,10 @@ export function importJson(raw: string): ImportResult {
         ],
       );
     }
+
+    // A backup from before presets: build them from its routine days, now
+    // that its sessions are in (they set each exercise's planned sets).
+    if (!hasPresets) rebuildWorkoutsFromRoutine(sqlite);
 
     if (withHealth) importHealth(bundle);
   });

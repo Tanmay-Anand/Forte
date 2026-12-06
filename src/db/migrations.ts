@@ -7,8 +7,16 @@
  * still provides the typed query layer on top.
  *
  * Rule: never edit a shipped migration. Append a new one.
+ *
+ * A step is SQL, or a function for data moves that SQL can't express; both
+ * run inside the version's transaction.
  */
-export const MIGRATIONS: string[][] = [
+import type { SQLiteDatabase } from 'expo-sqlite';
+import { rebuildWorkoutsFromRoutine } from './presets-migrate';
+
+export type MigrationStep = string | ((db: SQLiteDatabase) => void);
+
+export const MIGRATIONS: MigrationStep[][] = [
   // ---- v1: initial schema ----
   [
     `CREATE TABLE IF NOT EXISTS exercises (
@@ -186,4 +194,37 @@ export const MIGRATIONS: string[][] = [
   // so every existing row is already correct. Drops add volume; set counts,
   // records, targets and pre-fill use drop_index 0 only. Drops have no rest.
   [`ALTER TABLE sets ADD COLUMN drop_index INTEGER NOT NULL DEFAULT 0;`],
+
+  // ---- v7: workout presets, and the plan kept with each session ----
+  // A preset (Pull, Push…) is a named list of exercises with planned sets; a
+  // day links to one, and any preset can be started on any day. Each day's
+  // old exercise list becomes a preset (src/features/routine/presets.ts).
+  // routine_exercises is left as it was and no longer read.
+  //
+  // Sessions now keep their plan: planned_sets per exercise, why one was
+  // skipped, and plan_recorded = 1. Sessions from before stay 0: they deleted
+  // untouched exercises at Finish, so a missing exercise there says nothing.
+  [
+    `CREATE TABLE IF NOT EXISTS workouts (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_workouts_name ON workouts(name COLLATE NOCASE);`,
+    `CREATE TABLE IF NOT EXISTS workout_exercises (
+      id TEXT PRIMARY KEY,
+      workout_id TEXT NOT NULL REFERENCES workouts(id) ON DELETE CASCADE,
+      exercise_id TEXT NOT NULL REFERENCES exercises(id),
+      position INTEGER NOT NULL,
+      planned_sets INTEGER NOT NULL DEFAULT 3
+    );`,
+    `CREATE INDEX IF NOT EXISTS idx_wex_workout ON workout_exercises(workout_id, position);`,
+    `ALTER TABLE routine_days ADD COLUMN workout_id TEXT REFERENCES workouts(id) ON DELETE SET NULL;`,
+    `ALTER TABLE sessions ADD COLUMN workout_id TEXT;`,
+    `ALTER TABLE sessions ADD COLUMN plan_recorded INTEGER NOT NULL DEFAULT 0;`,
+    `ALTER TABLE session_exercises ADD COLUMN planned_sets INTEGER;`,
+    `ALTER TABLE session_exercises ADD COLUMN skip_reason TEXT;`,
+    rebuildWorkoutsFromRoutine,
+  ],
 ];

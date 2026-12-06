@@ -100,14 +100,17 @@ const same = (w, r, rest = 120) => [[w, r], [w, r, rest], [w, r, rest]];
 
 // ------------------------------------------------------------------ history
 
-test('skipped sets, skipped exercises and unfinished sessions are left out', () => {
+test('skipped sets and unfinished sessions are left out; a skip never hides logged sets', () => {
   const h = log([
     { day: 0, lifts: { bench: [[60, 8], [60, 8, 120], [0, 0, 90, 1]], fly: [[20, 12]] }, skipExercise: 'fly' },
     { day: 2, status: 'active', lifts: { bench: same(100, 1) } },
   ]);
   assert.equal(h.sessions.length, 1);
-  const [bench] = h.sessions[0].exercises;
-  assert.equal(h.sessions[0].exercises.length, 1);
+  const [bench, fly] = h.sessions[0].exercises;
+  // Marked skipped after a set was logged (possible before v7): the set was
+  // done, so it stays in the log.
+  assert.equal(h.sessions[0].exercises.length, 2);
+  assert.equal(fly.sets.length, 1);
   assert.equal(bench.sets.length, 2);
   assert.equal(bench.volume, 960);
   assert.equal(bench.avgRest, 120);

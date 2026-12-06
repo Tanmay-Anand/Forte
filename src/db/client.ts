@@ -29,7 +29,10 @@ export function initDatabase(): void {
     const statements = MIGRATIONS[version];
     if (!statements) continue;
     sqlite.withTransactionSync(() => {
-      for (const statement of statements) sqlite.execSync(statement);
+      for (const step of statements) {
+        if (typeof step === 'string') sqlite.execSync(step);
+        else step(sqlite);
+      }
       sqlite.execSync(`PRAGMA user_version = ${version + 1};`);
     });
   }

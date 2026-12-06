@@ -3,24 +3,28 @@ import { Pressable, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Text } from '@/ui/Text';
 import { Icon } from '@/ui/Icon';
-import { Screen, Spacer } from '@/ui/primitives';
+import { Screen, SectionLabel, Spacer } from '@/ui/primitives';
+import { Button } from '@/ui/Button';
 import { useTheme } from '@/ui/theme';
 import { space } from '@/ui/tokens';
 import { useBreakpoint } from '@/ui/primitives';
 import { useQuery } from '@/lib/db-hooks';
 import { plural } from '@/lib/format';
-import { getWeek, type RoutineDaySummary } from '@/db/queries/routine';
+import { createWorkout, getWeek, listWorkouts, type RoutineDaySummary } from '@/db/queries/routine';
+import { WorkoutList } from '@/features/routine/WorkoutList';
 import { dayName, dayShort, todayDayOfWeek } from '@/lib/time';
 
 /**
  * Plan (the weekly split) — DESIGN.md 5.2.
  * A schedule, not a calendar: seven fixed ruled rows, no dates, no month
- * grid. This is the recurring template, not a diary.
+ * grid. This is the recurring template, not a diary. Below it, the workout
+ * presets the days use (Pull, Push…), each editable once for every day.
  */
 export default function PlanScreen() {
   const router = useRouter();
   const { c } = useTheme();
   const week = useQuery(() => getWeek(), []);
+  const workouts = useQuery(() => listWorkouts(), []);
   const today = todayDayOfWeek();
   const breakpoint = useBreakpoint();
 
@@ -56,6 +60,17 @@ export default function PlanScreen() {
           </View>
         ))}
       </View>
+
+      <Spacer h={space.xl} />
+      <SectionLabel right={workouts.length ? String(workouts.length) : undefined}>Workouts</SectionLabel>
+      <WorkoutList workouts={workouts} onPick={(w) => router.push(`/workouts/${w.id}`)} />
+      <Spacer h={space.l} />
+      <Button
+        label="+ New Workout"
+        variant="secondary"
+        onPress={() => router.push(`/workouts/${createWorkout('New workout')}`)}
+      />
+      <Spacer h={space.xl} />
     </Screen>
   );
 }

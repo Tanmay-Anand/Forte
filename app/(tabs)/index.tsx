@@ -1,14 +1,15 @@
-import React from 'react';
-import { View } from 'react-native';
+import React, { useState } from 'react';
+import { Pressable, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Text } from '@/ui/Text';
 import { Icon } from '@/ui/Icon';
 import { Button } from '@/ui/Button';
 import { EmptyState, Screen, SectionLabel, Spacer } from '@/ui/primitives';
+import { ActionSheet } from '@/ui/ActionSheet';
 import { useTheme } from '@/ui/theme';
 import { radius, space } from '@/ui/tokens';
 import { useQuery } from '@/lib/db-hooks';
-import { getDay, getDayExercises, getWeek } from '@/db/queries/routine';
+import { getDay, getDayExercises, getWeek, listWorkouts } from '@/db/queries/routine';
 import { getActiveSession, getPreviousPerformance, startSession } from '@/db/queries/session';
 import { getHistory, getTodayCompletedSession } from '@/db/queries/history';
 import { dayName, formatShortDate, todayDayOfWeek } from '@/lib/time';
@@ -43,7 +44,7 @@ export default function TodayScreen() {
   const recent = useQuery(() => getHistory(40), []);
   const history = useQuery(() => loadHistory(), []);
   const targets = day?.name
-    ? workoutTargets(history, day.name, exercises.map((e) => e.exercise_id), unit)
+    ? workoutTargets(history, day.name, exercises.map((e) => e.exercise_id), unit, day.workout_id)
     : {};
   const lastTime = useQuery(
     () =>
@@ -61,10 +62,23 @@ export default function TodayScreen() {
   const plannedDays = week.filter((d) => d.state === 'workout').length;
   const lastSession = recent[0] ?? null;
 
-  const begin = () => {
-    if (!active) startSession(dow);
+  const workouts = useQuery(() => listWorkouts(), []);
+  const [choosing, setChoosing] = useState(false);
+
+  /** Today's workout, or another preset for today only (the plan is unchanged). */
+  const begin = (workoutId?: string) => {
+    if (!active) startSession(dow, workoutId ? { workoutId } : {});
     router.push('/workout/active');
   };
+  const otherWorkouts = workouts.filter((w) => w.exercise_count > 0 && (day?.state === 'rest' || w.id !== day?.workout_id));
+  const chooseOther =
+    !active && otherWorkouts.length ? (
+      <Pressable onPress={() => setChoosing(true)} accessibilityRole="button" hitSlop={8} style={{ alignSelf: 'center', marginTop: space.m }}>
+        <Text variant="body" color="textSecondary" style={{ textDecorationLine: 'underline' }}>
+          {day?.state === 'rest' ? 'Train anyway' : 'Do a different workout'}
+        </Text>
+      </Pressable>
+    ) : null;
 
   return (
     <Screen>
@@ -156,7 +170,9 @@ export default function TodayScreen() {
           ) : null}
 
           <Spacer h={space.xl} />
-          {day?.state === 'rest' && !active ? null : completedToday && !active ? (
+          {day?.state === 'rest' && !active ? (
+            chooseOther
+          ) : completedToday && !active ? (
             <View style={{ flexDirection: 'row', gap: space.m }}>
               <Button
                 label="View summary"
@@ -164,15 +180,28 @@ export default function TodayScreen() {
                 onPress={() => router.push(`/session/${completedToday.id}`)}
                 style={{ flex: 1 }}
               />
-              <Button label="Train again" variant="secondary" onPress={begin} style={{ flex: 1 }} />
+              <Button label="Train again" variant="secondary" onPress={() => begin()} style={{ flex: 1 }} />
             </View>
           ) : (
-            <Button
-              label={active ? 'Resume workout' : 'Start workout'}
-              onPress={begin}
-              accessibilityLabel={active ? 'Resume workout' : 'Start today’s workout'}
-            />
+            <>
+              <Button
+                label={active ? 'Resume workout' : 'Start workout'}
+                onPress={() => begin()}
+                accessibilityLabel={active ? 'Resume workout' : 'Start today’s workout'}
+              />
+              {chooseOther}
+            </>
           )}
+          <ActionSheet
+            visible={choosing}
+            title="Today only. Your plan stays as it is."
+            actions={otherWorkouts.map((w) => ({
+              label: w.name,
+              hint: `${plural(w.exercise_count, 'exercise')} · ${plural(w.planned_sets, 'set')}`,
+              onPress: () => begin(w.id),
+            }))}
+            onClose={() => setChoosing(false)}
+          />
         </>
       )}
     </Screen>

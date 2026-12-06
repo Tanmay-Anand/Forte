@@ -87,6 +87,8 @@ export function exerciseFindings(eh: ExerciseHistory, unit: Unit): Finding[] {
     flat < PLATEAU_SESSIONS &&
     window.length === PLATEAU_SESSIONS &&
     window.every((q) => q.top === w0.top) &&
+    // Fewer sets than planned lowers total reps for a reason that isn't strength.
+    window.every((q) => !q.partial) &&
     last.totalReps > w0.totalReps
   ) {
     const volumeChange = w0.volume > 0 ? Math.round(((last.volume - w0.volume) / w0.volume) * 100) : 0;
@@ -140,7 +142,7 @@ export function exerciseFindings(eh: ExerciseHistory, unit: Unit): Finding[] {
         kind: 'rest_drift',
         title: 'Longer rests',
         text:
-          `Average rest ${formatDuration(baseRest)} → ${formatDuration(late)} in the last two sessions.` +
+          `Average rest ${formatDuration(baseRest)} → ${formatDuration(late)} in the last two sessions with it (${rested.slice(-2).map((q) => formatShortDate(q.at)).join(', ')}).` +
           (unchanged ? ` Weight unchanged at ${formatWeight(last.top, unit)}.` : ''),
         span: `since ${formatShortDate(from)}`,
         strength: 15 + Math.min(10, Math.round(((late - baseRest) / baseRest) * 20)),
@@ -162,7 +164,7 @@ export function exerciseFindings(eh: ExerciseHistory, unit: Unit): Finding[] {
         id: `regressing:${eh.exerciseId}`,
         kind: 'regressing',
         title: 'Lifting less',
-        text: `The last two sessions came in about ${drop}% under the ${before.length} before, judged on weight and reps together. Last: ${load(last.top, last.repsAtTop)}.`,
+        text: `The last two sessions with it (${lastTwo.map((q) => formatShortDate(q.at)).join(', ')}) came in about ${drop}% under the ${before.length} before, judged on weight and reps together. Last: ${load(last.top, last.repsAtTop)}.`,
         span: sessionsLabel(before.length + 2),
         strength: 40,
         from: p[p.length - 2 - before.length]!.at,

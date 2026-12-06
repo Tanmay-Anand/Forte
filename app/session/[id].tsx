@@ -18,7 +18,8 @@ import {
 import { setSessionEffort } from '@/db/queries/session';
 import { loadHistory } from '@/db/queries/analysis';
 import { deleteSessionReply, getSessionReply, saveSessionReply } from '@/db/queries/ai';
-import { sessionBrief, sessionRecords } from '@/features/analysis';
+import { findSession, sessionBrief, sessionRecords } from '@/features/analysis';
+import { PlanOutcome } from '@/features/summary/PlanOutcome';
 import { EffortPicker } from '@/features/summary/EffortPicker';
 import { RecordsList } from '@/features/summary/SessionReview';
 import { currentBriefOptions, shareTrainingBrief } from '@/features/claude/share';
@@ -42,6 +43,7 @@ export default function SessionDetailScreen() {
   const history = useQuery(() => loadHistory(), []);
   const reply = useQuery(() => (id ? getSessionReply(id) : null), [id]);
   const records = id ? sessionRecords(history, id, unit) : [];
+  const entry = id ? findSession(history, id) : null;
   const [expanded, setExpanded] = useState<string | null>(null);
 
   const firstId = detail[0]?.id ?? null;
@@ -111,6 +113,7 @@ export default function SessionDetailScreen() {
       <Text variant="num" color="textSecondary">
         {formatVolume(summary.volume, unit)} total volume
       </Text>
+      {entry ? <PlanOutcome session={entry} /> : null}
 
       <Spacer h={space.l} />
       <SectionLabel>Effort</SectionLabel>

@@ -8,7 +8,7 @@ import Feather from '@expo/vector-icons/Feather';
 import { Text } from '@/ui/Text';
 import { Icon } from '@/ui/Icon';
 import { Button } from '@/ui/Button';
-import { ControlChip, Divider, IconButton, useGutter } from '@/ui/primitives';
+import { Chip, ControlChip, Divider, IconButton, useGutter } from '@/ui/primitives';
 import { UndoStrip, useUndo } from '@/ui/UndoStrip';
 import { ActionSheet, type SheetAction } from '@/ui/ActionSheet';
 import { useTheme } from '@/ui/theme';
@@ -38,7 +38,10 @@ import {
   setCurrentIndex,
   replaceSessionExercise,
   setExerciseSkipped,
+  setSkipReason,
+  SKIP_REASONS,
   skipSet,
+  type SkipReason,
   stopRest,
   toRestState,
   updateSet,
@@ -52,7 +55,8 @@ import { ExercisePicker } from '@/features/routine/ExercisePicker';
 import { placementSlots } from '@/features/workout/placement';
 import { getExercise } from '@/db/queries/routine';
 import { ensureNotificationPermission } from '@/features/workout/workout-notification';
-import { formatTarget, nextTarget } from '@/features/analysis';
+import { countableRest, formatTarget, workoutTargets } from '@/features/analysis';
+import { loadHistory } from '@/db/queries/analysis';
 
 type Keypad = { field: 'weight' | 'reps' } | null;
 
@@ -77,6 +81,13 @@ export default function ActiveWorkoutScreen() {
   const unit = useSettings((s) => s.unit);
   const keepAwakeEnabled = useSettings((s) => s.keepAwake);
   const undo = useUndo();
+  // The exercise just skipped, for its optional reason and Undo; goes after a while.
+  const [skipNote, setSkipNote] = useState<{ id: string; name: string; index: number } | null>(null);
+  useEffect(() => {
+    if (!skipNote) return;
+    const t = setTimeout(() => setSkipNote(null), 12_000);
+    return () => clearTimeout(t);
+  }, [skipNote]);
 
   const [weight, setWeight] = useState(0);
   const [reps, setReps] = useState(8);
@@ -107,6 +118,12 @@ export default function ActiveWorkoutScreen() {
     () => (current && session ? getPreviousPerformance(current.exercise_id, session.id) : null),
     [current?.exercise_id, session?.id],
   );
+  // The same target as Today's, so one bad session doesn't set it (targets.ts).
+  const target = useQuery(() => {
+    if (!current || !session) return undefined;
+    const t = workoutTargets(loadHistory(), session.name, [current.exercise_id], unit)[current.exercise_id];
+    return t ? `Target ${formatTarget(t, unit)}` : undefined;
+  }, [current?.exercise_id, session?.name, unit]);
 
   const isLastExercise = index >= exercises.length - 1;
   const rest = session ? toRestState(session) : null;
@@ -198,6 +215,8 @@ export default function ActiveWorkoutScreen() {
 
   const completeSet = () => {
     if (!current) return;
+    // Doing it after all: a set on a skipped exercise brings it back.
+    if (current.skipped && !editingSet) setExerciseSkipped(current.id, false);
     if (editingSet) {
       updateSet(editingSet.id, fromDisplayWeight(weight, unit), reps);
       setEditingSet(null);
@@ -283,6 +302,19 @@ export default function ActiveWorkoutScreen() {
     setCurrentIndex(session.id, Math.min(index + 1, exercises.length - 1));
   };
 
+  /**
+   * One tap: the planned exercise is recorded as skipped and the next one
+   * comes up, with an optional reason and Undo just above it. Only offered
+   * before any set is logged; after that, moving on records it as partial.
+   */
+  const skipExercise = () => {
+    if (!current) return;
+    if (resting) stopRest(session.id);
+    setExerciseSkipped(current.id, true);
+    setSkipNote({ id: current.id, name: current.name, index });
+    if (!isLastExercise) advance();
+  };
+
   /** Tap any exercise in the list to work on it; nothing logged is lost. */
   const jumpTo = (i: number) => {
     if (i === index) return;
@@ -339,10 +371,11 @@ export default function ActiveWorkoutScreen() {
       onPress: () => setReplacing(true),
     },
     { label: 'Add exercise', hint: 'Then choose where it goes', onPress: () => setAddingExercise(true) },
-    {
-      label: current?.skipped ? 'Unskip exercise' : 'Skip exercise',
-      onPress: () => current && setExerciseSkipped(current.id, !current.skipped),
-    },
+    ...(current?.skipped
+      ? [{ label: 'Unskip exercise', onPress: () => setExerciseSkipped(current.id, false) }]
+      : current && !current.ad_hoc && !(allSets[current.id]?.length ?? 0)
+        ? [{ label: 'Skip exercise', hint: 'Recorded as skipped from the plan', onPress: skipExercise }]
+        : []),
     { label: 'End workout', hint: 'Finish here and save what you logged', onPress: finish },
     { label: 'Discard workout', destructive: true, onPress: discard },
   ];
@@ -486,7 +519,7 @@ export default function ActiveWorkoutScreen() {
                 key={e.id}
                 position={i + 1}
                 name={e.name}
-                detail={e.skipped ? 'Skipped' : setsLine(allSets[e.id] ?? [], unit) || 'No sets'}
+                detail={e.skipped ? skippedLabel(e.skip_reason) : setsLine(allSets[e.id] ?? [], unit) || 'No sets'}
                 done={!e.skipped && (allSets[e.id]?.length ?? 0) > 0}
                 onPress={() => jumpTo(i)}
               />
@@ -504,8 +537,33 @@ export default function ActiveWorkoutScreen() {
               </Text>
               <Text variant="caption" color="textTertiary" style={{ marginTop: 2 }}>
                 {current.equipment}
-                {current.skipped ? ' · skipped' : ''}
+                {current.ad_hoc ? ' · added today' : ''}
               </Text>
+
+              {current.skipped ? (
+                <SkipReasons
+                  title={`${skippedLabel(current.skip_reason)}. Log a set to do it after all.`}
+                  reason={current.skip_reason}
+                  onReason={(r) => setSkipReason(current.id, r)}
+                  undoLabel="Unskip"
+                  onUndo={() => setExerciseSkipped(current.id, false)}
+                />
+              ) : skipNote && skipNote.id !== current.id ? (
+                <SkipReasons
+                  title={`Skipped ${skipNote.name}. Why?`}
+                  reason={exercises.find((e) => e.id === skipNote.id)?.skip_reason ?? null}
+                  onReason={(r) => {
+                    setSkipReason(skipNote.id, r);
+                    setSkipNote(null);
+                  }}
+                  undoLabel="Undo"
+                  onUndo={() => {
+                    setExerciseSkipped(skipNote.id, false);
+                    jumpTo(skipNote.index);
+                    setSkipNote(null);
+                  }}
+                />
+              ) : null}
 
               <View style={{ marginTop: space.l }}>
                 {previous ? (
@@ -514,7 +572,7 @@ export default function ActiveWorkoutScreen() {
                     drops={previous.drops}
                     unit={unit}
                     when={formatShortDate(previous.startedAt)}
-                    target={targetLabel(previous.sets, current.weight_step, unit)}
+                    target={target}
                   />
                 ) : (
                   <Text variant="caption" color="textTertiary" style={{ marginBottom: space.l }}>
@@ -547,7 +605,7 @@ export default function ActiveWorkoutScreen() {
                       : `Editing set ${editingSet.set_number}`
                     : dropping && lastSet
                       ? `Drop ${lastDrops.length + 1} · set ${lastSet.set_number}`
-                      : `Set ${sets.length + 1}`}
+                      : `Set ${sets.length + 1}${current.planned_sets && sets.length < current.planned_sets ? ` of ${current.planned_sets}` : ''}`}
                 </Text>
                 <View
                   style={{
@@ -594,6 +652,9 @@ export default function ActiveWorkoutScreen() {
                   ) : (
                     <>
                       <TextAction label="Skip set" onPress={skipThisSet} />
+                      {!current.skipped && !current.ad_hoc && !(allSets[current.id]?.length ?? 0) ? (
+                        <TextAction label="Skip exercise" onPress={skipExercise} />
+                      ) : null}
                       {canDrop ? (
                         <TextAction label={lastDrops.length ? 'Another drop' : 'Drop set'} onPress={startDrop} />
                       ) : null}
@@ -620,7 +681,7 @@ export default function ActiveWorkoutScreen() {
                   key={e.id}
                   position={i + 1}
                   name={e.name}
-                  detail={e.skipped ? 'Skipped' : logged.length ? setsLine(logged, unit) : last ? `Last ${last}` : e.equipment}
+                  detail={e.skipped ? skippedLabel(e.skip_reason) : logged.length ? setsLine(logged, unit) : last ? `Last ${last}` : e.equipment}
                   done={!e.skipped && logged.length > 0}
                   onPress={() => jumpTo(i)}
                 />
@@ -715,23 +776,6 @@ export default function ActiveWorkoutScreen() {
  * A confirmation glance, not a checkpoint: it auto-advances after four
  * seconds, and offers a way back because a user often wants one more set.
  */
-/**
- * "Target 65 kg × 8" from last time's sets (src/features/analysis/targets.ts).
- * Shown beside "Last time" only; the wells still pre-fill from last time.
- */
-function targetLabel(
-  sets: { weight_kg: number; reps: number; skipped: number }[],
-  weightStep: number,
-  unit: Unit,
-): string | undefined {
-  const t = nextTarget(
-    sets.filter((s) => !s.skipped).map((s) => ({ weightKg: s.weight_kg, reps: s.reps })),
-    weightStep,
-    unit,
-  );
-  return t ? `Target ${formatTarget(t, unit)}` : undefined;
-}
-
 function ExerciseComplete({
   name,
   sets,
@@ -766,7 +810,7 @@ function ExerciseComplete({
     return () => clearTimeout(id);
   }, [isLast]);
 
-  const rests = sets.map((s) => s.rest_before_s).filter((r): r is number => r != null);
+  const rests = sets.map((s) => s.rest_before_s).filter(countableRest);
   const avgRest = rests.length ? rests.reduce((a, b) => a + b, 0) / rests.length : null;
   const top = sets.reduce<SetRow | null>(
     (best, s) => (!best || s.weight_kg > best.weight_kg ? s : best),
@@ -890,6 +934,49 @@ function ExerciseRow({
         </Text>
       </View>
     </Pressable>
+  );
+}
+
+const REASON_LABEL: Record<SkipReason, string> = {
+  time: 'time',
+  fatigue: 'fatigue',
+  equipment: 'equipment',
+  discomfort: 'discomfort',
+  not_reached: 'not reached',
+};
+
+function skippedLabel(reason: SkipReason | null): string {
+  return reason ? `Skipped · ${REASON_LABEL[reason]}` : 'Skipped';
+}
+
+/** "Skipped Push-ups. Why?" with four optional reasons and a way back. */
+function SkipReasons({
+  title,
+  reason,
+  onReason,
+  undoLabel,
+  onUndo,
+}: {
+  title: string;
+  reason: SkipReason | null;
+  onReason: (r: SkipReason | null) => void;
+  undoLabel: string;
+  onUndo: () => void;
+}) {
+  return (
+    <View style={{ marginTop: space.m }}>
+      <View style={{ flexDirection: 'row', alignItems: 'baseline', columnGap: space.m }}>
+        <Text variant="caption" color="textSecondary" style={{ flex: 1 }}>
+          {title}
+        </Text>
+        <TextAction label={undoLabel} onPress={onUndo} />
+      </View>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', rowGap: space.s, marginTop: space.s }}>
+        {SKIP_REASONS.map((r) => (
+          <Chip key={r.id} label={r.label} active={reason === r.id} onPress={() => onReason(reason === r.id ? null : r.id)} />
+        ))}
+      </View>
+    </View>
   );
 }
 
