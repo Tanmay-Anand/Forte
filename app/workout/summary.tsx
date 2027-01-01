@@ -19,6 +19,7 @@ import {
   sessionBaseline,
   sessionBrief,
   sessionRecords,
+  usualVolumeLine,
   workoutTargets,
   type NextTarget,
 } from '@/features/analysis';
@@ -30,7 +31,6 @@ import {
   NextTimeList,
   RecordsList,
   comparisonTitle,
-  usualVolumeLine,
 } from '@/features/summary/SessionReview';
 import { currentBriefOptions, sendBackupForCompanion, shareTrainingBrief } from '@/features/claude/share';
 import { deltaIcon, formatDelta, formatVolume, type Delta } from '@/lib/format';

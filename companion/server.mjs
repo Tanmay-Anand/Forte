@@ -18,7 +18,7 @@
 import http from 'node:http';
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -31,12 +31,14 @@ import {
   labFlag,
   muscleBalance,
   muscleWeeks,
-  nextTarget,
   periodBrief,
+  planOutcome,
   sessionBaseline,
   sessionBrief,
   sessionRecords,
+  usualVolumeLine,
   weeklyVolume,
+  workoutTargets,
 } from '../src/features/analysis/index.ts';
 import { formatVolume, formatWeight, trimNumber } from '../src/lib/format.ts';
 import { formatDuration, formatMinutes, formatShortDate } from '../src/lib/time.ts';
@@ -198,7 +200,7 @@ function briefFor(kind, bundle, markerIds) {
 }
 
 /** Everything the pages show, already formatted. */
-function analysis(found, bundle) {
+export function analysis(found, bundle) {
   const { unit, history, body, options, now } = context(bundle);
   const recent = history.sessions.filter((s) => s.startedAt > now - WINDOW_MS);
   const last = history.sessions[history.sessions.length - 1];
@@ -214,7 +216,8 @@ function analysis(found, bundle) {
       const latest = eh.window[eh.window.length - 1];
       const rests = eh.window.map((p) => p.avgRest).filter((r) => r != null);
       const top = (p) => (p.top > 0 ? `${formatWeight(p.top, unit)} × ${p.repsAtTop}` : `${p.repsAtTop} reps`);
-      const target = nextTarget(latest.sets, latest.weightStep, unit);
+      // The phone's rule, for the workout this lift was last done in.
+      const target = workoutTargets(history, latest.sessionName, [eh.exerciseId], unit, latest.workoutId)[eh.exerciseId];
       return {
         id: eh.exerciseId,
         name: eh.name,
@@ -306,9 +309,7 @@ function analysis(found, bundle) {
           sets: last.setCount,
           volume: formatVolume(last.volume, unit),
           effort: effortLabel(last.effort),
-          usual: baseline
-            ? `${Math.abs(Math.round(baseline.volumeChange * 100))}% ${baseline.volumeChange >= 0 ? 'above' : 'below'} your usual ${formatVolume(baseline.volume, unit)}${baseline.volumeUnusual ? ' — outside your normal spread' : ''}`
-            : null,
+          usual: baseline ? usualVolumeLine(baseline, last.name, unit) : null,
         }
       : null,
     insights: insights(history, now, unit).map((f) => ({ title: f.title, exercise: f.exerciseName ?? null, text: f.text, span: f.span, kind: f.kind })),
@@ -323,6 +324,7 @@ function analysis(found, bundle) {
       volume: formatVolume(s.volume, unit),
       effort: effortLabel(s.effort),
       note: options.includeNotes ? s.note : null,
+      plan: planOutcome(s),
       exercises: s.exercises.map((e) => ({
         name: e.name,
         sets: e.sets.map((x) => (x.weightKg > 0 ? `${trimNumber(unit === 'kg' ? x.weightKg : x.weightKg * 2.2046226218, 1)} × ${x.reps}` : `${x.reps}`)).join(' · '),
@@ -562,10 +564,13 @@ function syncStatus() {
   };
 }
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`Forte Companion on http://127.0.0.1:${PORT}`);
-  const extra = backupFolder();
-  if (extra) console.log(`Also reading backups from ${extra}`);
-});
+// Only when run, not when a test imports analysis().
+if (process.argv[1] && realpathSync.native(process.argv[1]) === realpathSync.native(fileURLToPath(import.meta.url))) {
+  server.listen(PORT, '127.0.0.1', () => {
+    console.log(`Forte Companion on http://127.0.0.1:${PORT}`);
+    const extra = backupFolder();
+    if (extra) console.log(`Also reading backups from ${extra}`);
+  });
 
-startSyncServer({ pairingFile: PAIRING_FILE, receivedDir: RECEIVED_DIR, host: SYNC_HOST, port: SYNC_LISTEN_PORT });
+  startSyncServer({ pairingFile: PAIRING_FILE, receivedDir: RECEIVED_DIR, host: SYNC_HOST, port: SYNC_LISTEN_PORT });
+}

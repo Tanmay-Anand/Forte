@@ -237,7 +237,7 @@ function overview(host) {
       </div>
       <div class="stack">
         ${l ? section('Last session', `<div class="rows"><div class="r"><div class="main"><b>${esc(l.name)}</b><small>${esc(l.date)} · ${esc(l.duration)} · ${l.sets} sets${l.effort ? ` · ${esc(l.effort)}` : ''}</small>
-            ${l.usual ? `<small>Volume ${esc(l.usual)}</small>` : ''}</div><span class="val">${esc(l.volume)}</span></div></div>
+            ${l.usual ? `<small>${esc(l.usual)}</small>` : ''}</div><span class="val">${esc(l.volume)}</span></div></div>
             <p style="margin-top:12px"><a class="textbtn" href="#/ask?ctx=session">Ask about this session</a></p>`) : ''}
         ${section('Noticed', data.insights.length ? `<div class="rows">${data.insights.map((f) => `<div class="r"><div class="main"><span class="label">${esc(f.title)} · ${esc(f.span)}</span>${f.exercise ? `<div><b>${esc(f.exercise)}</b></div>` : ''}<div class="muted" style="font-size:14px">${esc(f.text)}</div></div></div>`).join('')}</div>` : '<p class="muted">Nothing stands out yet.</p>')}
         ${data.records.length ? section('Records', `<div class="rows">${data.records.map((r) => `<div class="r"><div class="main">${esc(r.name)}<small>${esc(r.detail)}</small></div><span class="val">${esc(r.value)}</span></div>`).join('')}</div>`) : ''}
@@ -293,6 +293,13 @@ function lifts(host, params) {
 
 let openSession = null;
 
+/** Skipped, partial and extra exercises, as on the phone. Nothing when the plan was done or not recorded. */
+function planNote(plan) {
+  if (!plan) return '';
+  return `<div style="margin-top:12px"><span class="label">Against the plan · ${esc(plan.counts)}</span>
+    ${plan.lines.map((x) => `<div><b>${esc(x.label)}:</b> <span class="muted">${esc(x.text)}</span></div>`).join('')}</div>`;
+}
+
 function sessions(host) {
   if (!data) return (host.innerHTML = empty('No backup yet', dataError ?? '')), 'Sessions';
   host.innerHTML = `${subtabs('sessions')}<p class="lede">The last ${data.sessions.length} workouts. Choose one to see what was done.</p>
@@ -304,7 +311,7 @@ function sessions(host) {
           const detail = open
             ? `<tr class="detail"><td colspan="6"><div class="rows" style="margin-top:4px">${(s.exercises ?? [])
                 .map((e) => `<div class="r"><div class="main">${esc(e.name)}</div><span class="val" style="white-space:normal;text-align:right">${esc(e.sets)}</span></div>`)
-                .join('')}</div>${s.note ? `<p class="muted" style="margin-top:10px">${esc(s.note)}</p>` : ''}</td></tr>`
+                .join('')}</div>${planNote(s.plan)}${s.note ? `<p class="muted" style="margin-top:10px">${esc(s.note)}</p>` : ''}</td></tr>`
             : '';
           return row + detail;
         })
