@@ -4,8 +4,9 @@ import { sessionBaseline } from './compare.ts';
 import { exerciseFindings, rollingWeeks, weeklyVolume } from './findings.ts';
 import { DAY_MS, MAX_REST_FOR_AVERAGES_S, MIN_REST_FOR_AVERAGES_S, findSession, previousSameName } from './history.ts';
 import { balanceFindings, muscleBalance } from './balance.ts';
+import { SKIP_REASON, planOutcome } from './plan.ts';
 import { formatTarget, workoutTargets } from './targets.ts';
-import { effortLabel, type History, type PerformedSet, type SessionEntry, type SkippedExercise } from './types.ts';
+import { effortLabel, type History, type PerformedSet, type SessionEntry } from './types.ts';
 
 /**
  * The text handed to Claude: rules first, then numbers the app has already
@@ -68,29 +69,14 @@ function trainingRules(history: History, shown: SessionEntry[]): string {
   ].join('\n');
 }
 
-const REASON: Record<string, string> = {
-  time: 'time',
-  fatigue: 'fatigue',
-  equipment: 'equipment',
-  discomfort: 'discomfort',
-  not_reached: 'not reached',
-};
-
-const skipText = (x: SkippedExercise) => (x.reason && REASON[x.reason] ? `${x.name} (${REASON[x.reason]})` : x.name);
-
 /**
  * "Skipped (planned): Push-ups (time), Standing Calf Raise", "Partial: Seated
  * Dumbbell Press (3 of 4 sets)", "Extra (not in the plan): Face Pull". Each
  * line only when it has something to say; none for sessions without a plan.
  */
 export function planLines(s: SessionEntry): string[] {
-  const out: string[] = [];
-  if (s.skipped?.length) out.push(`Skipped (planned): ${s.skipped.map(skipText).join(', ')}`);
-  const partial = s.exercises.filter((e) => e.partial);
-  if (partial.length) out.push(`Partial: ${partial.map((e) => `${e.name} (${e.sets.length} of ${e.plannedSets} sets)`).join(', ')}`);
-  const extra = s.exercises.filter((e) => e.extra);
-  if (extra.length) out.push(`Extra (not in the plan): ${extra.map((e) => e.name).join(', ')}`);
-  return out;
+  const label = { Skipped: 'Skipped (planned)', Partial: 'Partial', Extra: 'Extra (not in the plan)' };
+  return (planOutcome(s)?.lines ?? []).map((l) => `${label[l.label]}: ${l.text}`);
 }
 
 function setLine(sets: PerformedSet[], unit: Unit): string {
@@ -249,7 +235,7 @@ export function periodBrief(history: History, end: number, options: BriefOptions
   for (const s of sessions) {
     for (const x of s.skipped ?? []) {
       const list = skips.get(x.exerciseId) ?? [];
-      list.push({ name: x.name, at: s.startedAt, text: `skipped (planned${x.reason && REASON[x.reason] ? `, ${REASON[x.reason]}` : ''})` });
+      list.push({ name: x.name, at: s.startedAt, text: `skipped (planned${x.reason && SKIP_REASON[x.reason] ? `, ${SKIP_REASON[x.reason]}` : ''})` });
       skips.set(x.exerciseId, list);
     }
   }

@@ -20,7 +20,7 @@ You need Node.js 22.18 or newer. With no setup it reads the invented sample in `
 | Section | What's there |
 |---|---|
 | **Home** | Your last workout against your usual, three headline numbers, what Forte noticed, records, muscle-group balance |
-| **Training** | Every lift over eight weeks with a trend line and the next-set target; recent sessions with effort and notes |
+| **Training** | Every lift over eight weeks with a trend line and the next-set target; recent sessions with effort, notes and what was skipped, partial or extra |
 | **Body** | A realistic front and back body, each muscle shaded by sets over 4, 8 or 12 weeks; the most and least trained muscles, sets per muscle per week, weight and measurements. Muscles come from exercise names (`src/features/analysis/muscles.ts`). The female body is used when your profile says female |
 | **Health** | Blood results with each lab's range and history |
 | **Ask AI** | Choose what the AI sees, then ask anything, with follow-ups |

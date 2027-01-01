@@ -8,6 +8,7 @@
 export * from './types.ts';
 export * from './history.ts';
 export * from './compare.ts';
+export * from './plan.ts';
 export * from './findings.ts';
 export * from './brief.ts';
 export * from './body.ts';

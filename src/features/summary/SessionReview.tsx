@@ -9,11 +9,10 @@ import {
   signed,
   type ExerciseComparison,
   type NextTarget,
-  type SessionBaseline,
   type SessionComparison,
   type SessionRecord,
 } from '@/features/analysis';
-import { formatVolume, formatWeight, plural, toDisplayWeight, type Unit } from '@/lib/format';
+import { formatWeight, plural, toDisplayWeight, type Unit } from '@/lib/format';
 import { formatDuration, formatShortDate } from '@/lib/time';
 
 /**
@@ -137,28 +136,6 @@ export function ComparisonRows({
         );
       })}
     </View>
-  );
-}
-
-/**
- * "6% above your usual for Chest + Triceps", against the median of the last
- * 3–6 sessions of that workout. Says plainly when the change is within the
- * normal spread, so a small number is never mistaken for news.
- */
-export function usualVolumeLine(b: SessionBaseline, name: string, unit: Unit): string {
-  const pct = Math.round(b.volumeChange * 100);
-  const usual = formatVolume(b.volume, unit);
-  if (b.tooDifferent) return `Too few exercises in common with recent ${name} sessions to compare volume.`;
-  if (b.basis === 'shared') {
-    // The exercises differed (a skip, a swap): compared on the ones in common.
-    const spread = b.volumeUnusual ? ' — more than your normal spread.' : ', within your normal spread.';
-    if (pct === 0) return `On the exercises you share with recent ${name} sessions, volume is right on your usual.`;
-    return `On the exercises you share with recent ${name} sessions, volume is ${Math.abs(pct)}% ${pct > 0 ? 'above' : 'below'} usual${spread}`;
-  }
-  if (pct === 0) return `Volume right on your usual ${usual} for ${name}.`;
-  return (
-    `Volume ${Math.abs(pct)}% ${pct > 0 ? 'above' : 'below'} your usual ${usual} for ${name}` +
-    (b.volumeUnusual ? ' — more than your normal session-to-session spread.' : ', within your normal spread.')
   );
 }
 

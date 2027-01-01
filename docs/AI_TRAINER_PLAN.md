@@ -96,7 +96,7 @@ Asked for after the first pass, and built:
 | Item | Where |
 |---|---|
 | Muscle-group balance (sets per group, four weeks; uneven chest/back, no legs) | `src/features/analysis/balance.ts`, Insights, period brief, companion |
-| Usual session volume on the summary | `usualVolumeLine` in `src/features/summary/SessionReview.tsx` |
+| Usual session volume on the summary | `usualVolumeLine` in `src/features/analysis/compare.ts` |
 | Choosing which blood markers to share (none ticked to start) | `src/features/labs/MarkerShareSheet.tsx` |
 | Reading report values with an AI, no API: request → attach in the AI app → paste reply → tick each row | `src/features/analysis/lab-reply.ts`, `app/labs/read/[id].tsx` |
 | Automatic backup to a chosen folder after every workout, newest 12 kept | `src/lib/auto-backup.ts`, Settings, summary |
